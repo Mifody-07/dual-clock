@@ -107,13 +107,19 @@ struct SettingsDialog {
     }
     void arrange() {
         int n = count();
-        if (displayed != n) {
+        const bool resized = displayed != n;
+        if (resized) {
             RECT step{0,0,0,23};
             MapDialogRect(h, &step);
             int dy = (n-displayed)*step.bottom;
             RECT window{}, add{};
             GetWindowRect(h, &window);
             GetWindowRect(item(ID_ADD), &add);
+            // Move the lower section as a unit. Copying pixels between overlapping
+            // old and new positions leaves pieces of other labels in the controls.
+            constexpr UINT flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW;
+            auto batch = BeginDeferWindowPos(24);
+            winrt::check_bool(batch != nullptr);
             for (auto child = GetWindow(h,GW_CHILD); child; child = GetWindow(child,GW_HWNDNEXT)) {
                 RECT r{};
                 GetWindowRect(child, &r);
@@ -121,13 +127,15 @@ struct SettingsDialog {
                 if (r.top < add.top || (id >= ID_GRIP && id < ID_REMOVE+maxClocks)) continue;
                 POINT p{r.left,r.top};
                 ScreenToClient(h, &p);
-                SetWindowPos(child,nullptr,p.x,p.y+dy,0,0,SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE);
+                batch = DeferWindowPos(batch, child, nullptr, p.x, p.y+dy, 0, 0, flags | SWP_NOSIZE);
+                winrt::check_bool(batch != nullptr);
             }
+            winrt::check_bool(EndDeferWindowPos(batch));
             MONITORINFO mi{sizeof(MONITORINFO)};
             GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
             int height = window.bottom-window.top+dy;
             int y = std::max<int>(mi.rcWork.top, std::min<int>(window.top-dy/2, mi.rcWork.bottom-height));
-            SetWindowPos(h,nullptr,window.left,y,window.right-window.left,height,SWP_NOZORDER|SWP_NOACTIVATE);
+            SetWindowPos(h,nullptr,window.left,y,window.right-window.left,height,flags);
             displayed = n;
         }
         auto zone = item(ID_DATEZONE);
@@ -144,6 +152,10 @@ struct SettingsDialog {
         ComboBox_SetCurSel(zone,draft.dateZone);
         EnableWindow(item(ID_ADD), n < maxClocks);
         refresh();
+        if (resized) {
+            RedrawWindow(h, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME |
+                         RDW_ALLCHILDREN | RDW_UPDATENOW);
+        }
     }
     void fill() {
         filling = true;
