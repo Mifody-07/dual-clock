@@ -16,11 +16,15 @@ static DYNAMIC_TIME_ZONE_INFORMATION zone(const wchar_t* key) {
     throw std::runtime_error("Time zone not found");
 }
 
-static int minutes(const SYSTEMTIME& utc, DYNAMIC_TIME_ZONE_INFORMATION& tz) {
+static SYSTEMTIME localTime(const SYSTEMTIME& utc, DYNAMIC_TIME_ZONE_INFORMATION& tz) {
     SYSTEMTIME local{};
     if (!SystemTimeToTzSpecificLocalTimeEx(&tz, &utc, &local))
         throw std::runtime_error("Time conversion failed");
-    return local.wHour * 60 + local.wMinute;
+    return local;
+}
+
+static WORD minutes(const SYSTEMTIME& local) {
+    return WORD(local.wHour * 60 + local.wMinute);
 }
 
 static DWORD verticalShell() {
@@ -88,8 +92,10 @@ static int run(bool exitOnly) {
     SYSTEMTIME utc{};
     do {
         GetSystemTime(&utc);
-        LONG pair = MAKELONG(minutes(utc, singapore), minutes(utc, moscow));
-        InterlockedExchange(&s->minutes, pair);
+        auto sg = localTime(utc, singapore);
+        auto ru = localTime(utc, moscow);
+        Snapshot now{minutes(sg), minutes(ru), BYTE(sg.wDay), BYTE(sg.wMonth), BYTE(sg.wDayOfWeek), 0};
+        InterlockedExchange64(&s->snapshot, std::bit_cast<LONG64>(now));
         InterlockedExchange(&s->heartbeat, GetTickCount());
         InterlockedExchange(&s->owner, GetCurrentProcessId());
         DWORD shell = verticalShell();

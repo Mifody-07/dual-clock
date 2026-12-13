@@ -37,13 +37,13 @@ struct Clock {
     weak_ref<c::StackPanel> original;
     weak_ref<c::TextBlock> source;
     c::StackPanel display;
-    c::TextBlock sg, ru;
+    c::TextBlock sg, ru, date;
     x::DispatcherTimer timer;
     event_token tick{};
     HANDLE file{};
     State* state{};
     LONG owner{};
-    LONG previous = -1;
+    LONG64 previous = -1;
     double oldOpacity{};
     bool hadOpacity{};
 
@@ -53,11 +53,16 @@ struct Clock {
         display.IsHitTestVisible(false);
         display.HorizontalAlignment(x::HorizontalAlignment::Center);
         display.VerticalAlignment(x::VerticalAlignment::Center);
-        // Use the button's padding without increasing its desired size.
+        // Reuse the horizontal padding and reserve height for all three rows.
         auto p = g.Padding();
-        display.Margin({-p.Left, -p.Top, -p.Right, -p.Bottom});
+        display.Margin({-p.Left, 2 - p.Top, -p.Right, 2 - p.Bottom});
         display.Children().Append(row(true, sg));
         display.Children().Append(row(false, ru));
+        date.FontFamily(x::Media::FontFamily(L"Segoe UI"));
+        date.FontSize(11);
+        date.TextAlignment(x::TextAlignment::Center);
+        automation::AutomationProperties::SetAutomationId(date, L"DualClock.Date");
+        display.Children().Append(date);
         oldOpacity = stack.Opacity();
         hadOpacity = stack.ReadLocalValue(x::UIElement::OpacityProperty()) != x::DependencyProperty::UnsetValue();
         file = OpenFileMappingW(FILE_MAP_WRITE, FALSE, mappingName);
@@ -92,16 +97,23 @@ struct Clock {
             g.ActualWidth() < 46 || g.ActualHeight() < 32 ||
             !GetWindowRect(FindWindowW(L"Shell_TrayWnd", nullptr), &r) ||
             r.right - r.left >= r.bottom - r.top) return false;
-        auto pair = InterlockedCompareExchange(&state->minutes, 0, 0);
-        if (LOWORD(pair) >= 1440 || HIWORD(pair) >= 1440) return false;
-        if (pair != previous) {
-            setTime(sg, LOWORD(pair), L"Сингапур");
-            setTime(ru, HIWORD(pair), L"Москва");
-            previous = pair;
+        auto value = InterlockedCompareExchange64(&state->snapshot, 0, 0);
+        if (value != previous) {
+            constexpr const wchar_t* days[]{L"Вс", L"Пн", L"Вт", L"Ср", L"Чт", L"Пт", L"Сб"};
+            auto now = std::bit_cast<Snapshot>(value);
+            if (now.singapore >= 1440 || now.moscow >= 1440 || now.weekday >= 7 ||
+                !now.day || now.day > 31 || !now.month || now.month > 12) return false;
+            setTime(sg, now.singapore, L"Сингапур");
+            setTime(ru, now.moscow, L"Москва");
+            wchar_t label[9];
+            swprintf_s(label, L"%02d.%02d %s", now.day, now.month, days[now.weekday]);
+            if (date.Text() != label) date.Text(label);
+            previous = value;
         }
         if (sg.Foreground() != text.Foreground()) {
             sg.Foreground(text.Foreground());
             ru.Foreground(text.Foreground());
+            date.Foreground(text.Foreground());
         }
         InterlockedExchange(&state->rendered, GetTickCount());
         return true;
