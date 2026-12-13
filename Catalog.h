@@ -122,8 +122,8 @@ struct Catalog {
                     if (index == i) cfg.dateZone = int(i);
                 }
                 auto time = obj.GetNamedString(L"timeFormat", L"HH:mm");
-                for (int i = 0; i < _countof(timePatterns); ++i)
-                    if (time == timePatterns[i]) cfg.timeStyle = i;
+                if (time.size() <= 20 && !timeFormat(time.c_str()).empty())
+                    cfg.timePattern = time.c_str();
                 auto day = obj.GetNamedString(L"weekdayFormat", L"Пн");
                 for (int i = 0; i < _countof(weekdayStyles); ++i)
                     if (day == weekdayStyles[i]) cfg.weekdayStyle = i;
@@ -158,7 +158,7 @@ struct Catalog {
         }
         obj.Insert(L"clocks", clocks);
         obj.Insert(L"dateIndex", J::CreateNumberValue(cfg.dateZone));
-        obj.Insert(L"timeFormat", J::CreateStringValue(timePatterns[cfg.timeStyle]));
+        obj.Insert(L"timeFormat", J::CreateStringValue(cfg.timePattern));
         obj.Insert(L"weekdayFormat", J::CreateStringValue(weekdayStyles[cfg.weekdayStyle]));
         obj.Insert(L"dateFormat", J::CreateStringValue(cfg.datePattern));
         // Retain the first two cities for rollback to 1.2.

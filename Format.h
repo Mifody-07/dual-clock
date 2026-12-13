@@ -9,7 +9,7 @@
 
 inline constexpr PCWSTR timePatterns[]{L"HH:mm", L"H:mm", L"HH:mm:ss", L"h:mm tt", L"hh:mm tt"};
 inline constexpr PCWSTR datePatterns[]{L"dd.MM", L"MM.dd", L"dd/MM", L"dd.MM.yy",
-    L"dd.MM.yyyy", L"MM.dd.yyyy", L"yyyy-MM-dd", L"dd MMM"};
+    L"dd.MM.yyyy", L"MM.dd.yyyy", L"MM/dd/yyyy", L"yyyy-MM-dd", L"dd MMM"};
 inline constexpr PCWSTR weekdayStyles[]{L"Пн", L"ПН", L"пн", L"Mon", L"MON", L"Понедельник"};
 
 struct Option {
@@ -22,7 +22,8 @@ struct Settings {
     std::vector<int> cities;
     int dateZone = 0;
     bool flags = true, date = true, weekday = true;
-    int timeStyle = 0, weekdayStyle = 0;
+    int weekdayStyle = 0;
+    std::wstring timePattern = timePatterns[0];
     std::wstring datePattern = datePatterns[0];
 
     void move(int from, int to) {
@@ -40,6 +41,32 @@ struct Settings {
         else if (dateZone > at) --dateZone;
     }
 };
+
+// Accept only the supported tokens, never arbitrary Win32 format strings.
+inline std::wstring timeFormat(std::wstring pattern) {
+    for (auto& ch : pattern) {
+        if (ch == L'ч' || ch == L'Ч') ch = L'H';
+        if (ch == L'м' || ch == L'М' || ch == L'M') ch = L'm';
+        if (ch == L'с' || ch == L'С') ch = L's';
+    }
+    std::wstring_view rest(pattern);
+    if (rest.empty() || (rest.front() != L'H' && rest.front() != L'h')) return {};
+    auto hour = rest.front();
+    rest.remove_prefix(1);
+    if (rest.starts_with(hour)) rest.remove_prefix(1);
+    if (rest.size() < 3 || !wcschr(L":.-", rest.front()) || rest.substr(1,2) != L"mm") return {};
+    auto separator = rest.front();
+    rest.remove_prefix(3);
+    if (rest.starts_with(separator) && rest.substr(1,2) == L"ss") rest.remove_prefix(3);
+    if (!rest.empty() && !(hour == L'h' && rest == L" tt")) return {};
+    return pattern;
+}
+
+inline std::wstring timeLabel(const std::wstring& format, const SYSTEMTIME& local) {
+    wchar_t time[32]{};
+    winrt::check_bool(GetTimeFormatEx(L"en-US", 0, &local, format.c_str(), time, _countof(time)));
+    return time;
+}
 
 inline std::wstring dateLabel(std::wstring pattern, const SYSTEMTIME& t) {
     constexpr PCWSTR months[]{L"янв",L"фев",L"мар",L"апр",L"май",L"июн",
@@ -114,15 +141,14 @@ struct Formatter {
         Snapshot result{};
         result.flags = cfg.flags;
         SYSTEMTIME date{};
+        auto format = timeFormat(cfg.timePattern);
         for (int i = 0; i < int(cfg.cities.size()); ++i) {
             auto& opt = options.at(cfg.cities[i]);
             SYSTEMTIME local{};
             winrt::check_bool(SystemTimeToTzSpecificLocalTimeEx(&opt.zone, &utc, &local));
             if (i == cfg.dateZone) date = local;
-            wchar_t time[32]{};
-            winrt::check_bool(GetTimeFormatEx(L"en-US", 0, &local, timePatterns[cfg.timeStyle], time, 32));
             result.clocks[i].place = opt.place;
-            fit(result.clocks[i], time, 115, cfg.flags && opt.place ? 30 : 45);
+            fit(result.clocks[i], timeLabel(format, local), 115, cfg.flags && opt.place ? 30 : 45);
         }
         auto d = cfg.date ? dateLabel(cfg.datePattern, date) : L"";
         auto w = cfg.weekday ? weekdayLabel(cfg.weekdayStyle, date.wDayOfWeek) : L"";

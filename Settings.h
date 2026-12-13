@@ -1,5 +1,6 @@
 #pragma once
 #include "Picker.h"
+#include <span>
 
 struct SettingsDialog {
     Catalog& catalog;
@@ -10,6 +11,7 @@ struct SettingsDialog {
     int drag = -1;
     bool filling{};
     bool valid = true;
+    bool timeOk = true, dateOk = true;
 
     HWND item(int id) const { return GetDlgItem(h, id); }
     bool checked(int id) const { return IsDlgButtonChecked(h, id) == BST_CHECKED; }
@@ -81,10 +83,27 @@ struct SettingsDialog {
         LineTo(dc,x+px(4),center-px(2));
         SelectObject(dc, pen);
     }
+    void setHint(int id, PCWSTR message) const {
+        wchar_t old[96]{};
+        GetDlgItemTextW(h, id, old, _countof(old));
+        if (wcscmp(old, message)) SetDlgItemTextW(h, id, message);
+    }
+    void readFormats() {
+        wchar_t time[24]{}, date[24]{};
+        GetDlgItemTextW(h, ID_TIMEFMT, time, _countof(time));
+        GetDlgItemTextW(h, ID_DATEFMT, date, _countof(date));
+        SYSTEMTIME today{};
+        GetSystemTime(&today);
+        timeOk = !timeFormat(time).empty();
+        dateOk = !dateLabel(date, today).empty();
+        // Keep the last complete pattern in the preview during typing.
+        if (timeOk) draft.timePattern = time;
+        if (dateOk) draft.datePattern = date;
+    }
     void refresh() {
         SYSTEMTIME utc{};
         GetSystemTime(&utc);
-        valid = !draft.date || !dateLabel(draft.datePattern, utc).empty();
+        valid = timeOk && (!draft.date || dateOk);
         auto value = catalog.formatter.format(draft, catalog.options, utc);
         if (memcmp(&value, &preview, sizeof value)) {
             preview = value;
@@ -93,16 +112,16 @@ struct SettingsDialog {
         bool reduced = false;
         for (auto& row : preview.calendar) reduced |= *row.text && row.fontTenths < 90;
         for (auto& row : preview.clocks) reduced |= *row.text && row.fontTenths < 90;
-        PCWSTR note = !valid ? L"Проверь формат даты. Примеры: dd.MM, дд.мм.гг, yyyy-MM-dd."
-            : reduced ? L"Строка шире панели. Шрифт уменьшен. Для крупных цифр выбери короткий формат."
-            : *preview.calendar[1].text ? L"День недели перенесён на отдельную строку."
-            : L"Можно ввести свой формат даты, например дд.мм.гг.";
-        wchar_t old[160]{};
-        GetDlgItemTextW(h, ID_NOTE, old, _countof(old));
-        if (wcscmp(old, note)) SetDlgItemTextW(h, ID_NOTE, note);
+        setHint(ID_TIME_HINT, !timeOk ? L"Нужны часы и минуты" :
+            GetFocus() == item(ID_TIMEFMT) ? L"Пример: чч:мм:сс" : L"");
+        setHint(ID_DATE_HINT, !draft.date ? L"" : !dateOk ? L"Нужны день и месяц" :
+            GetFocus() == item(ID_DATEFMT) ? L"Пример: мм.дд.гггг" : L"");
+        setHint(ID_NOTE, reduced ? L"Шрифт уменьшен" :
+            *preview.calendar[1].text ? L"День недели на отдельной строке" : L"");
         EnableWindow(item(IDOK), valid);
         EnableWindow(item(ID_DATEZONE), draft.date || draft.weekday);
         EnableWindow(item(ID_DATEFMT), draft.date);
+        EnableWindow(item(ID_DATE_MENU), draft.date);
         EnableWindow(item(ID_DAYFMT), draft.weekday);
     }
     void arrange() {
@@ -159,8 +178,9 @@ struct SettingsDialog {
     }
     void fill() {
         filling = true;
-        ComboBox_SetCurSel(item(ID_TIMEFMT),draft.timeStyle);
+        SetDlgItemTextW(h,ID_TIMEFMT,draft.timePattern.c_str());
         SetDlgItemTextW(h,ID_DATEFMT,draft.datePattern.c_str());
+        readFormats();
         ComboBox_SetCurSel(item(ID_DAYFMT),draft.weekdayStyle);
         CheckDlgButton(h,ID_FLAGS,draft.flags);
         CheckDlgButton(h,ID_DATE,draft.date);
@@ -213,11 +233,49 @@ struct SettingsDialog {
         } catch (...) { if (GetCapture() == button) ReleaseCapture(); }
         return DefSubclassProc(button,msg,w,l);
     }
+    void presets(int field) {
+        bool date = field == ID_DATEFMT;
+        std::span<PCWSTR const> choices = date ? std::span<PCWSTR const>(datePatterns)
+                                               : std::span<PCWSTR const>(timePatterns);
+        // Use different day/month and a two-digit afternoon hour to make the
+        // order of the date and the 12-hour clock clear even on 01.01.
+        constexpr SYSTEMTIME example{2026,12,0,13,19,45,30,0};
+        auto menu = CreatePopupMenu();
+        if (!menu) return;
+        for (size_t i = 0; i < choices.size(); ++i) {
+            std::wstring pattern = choices[i];
+            auto sample = date ? dateLabel(pattern,example) : timeLabel(pattern,example);
+            auto title = pattern + L"\t" + sample;
+            AppendMenuW(menu,MF_STRING,i+1,title.c_str());
+        }
+        RECT r{};
+        GetWindowRect(item(field),&r);
+        int choice = TrackPopupMenu(menu,TPM_RETURNCMD | TPM_NONOTIFY,r.left,r.bottom,0,h,nullptr);
+        DestroyMenu(menu);
+        if (choice > 0 && size_t(choice) <= choices.size()) {
+            SetDlgItemTextW(h,field,choices[choice-1]);
+            SetFocus(item(field));
+            Edit_SetSel(item(field),0,-1);
+        }
+    }
+    static LRESULT CALLBACK formatKeys(HWND edit, UINT msg, WPARAM w, LPARAM l,
+                                       UINT_PTR id, DWORD_PTR) noexcept {
+        if (msg == WM_CHAR && w == 1) {
+            Edit_SetSel(edit,0,-1);
+            return 0;
+        }
+        if ((msg == WM_KEYDOWN && w == VK_F4) || (msg == WM_SYSKEYDOWN && w == VK_DOWN)) {
+            PostMessageW(GetParent(edit),WM_COMMAND,id == ID_DATEFMT ? ID_DATE_MENU : ID_TIME_MENU,0);
+            return 0;
+        }
+        return DefSubclassProc(edit,msg,w,l);
+    }
     void init() {
-        for (auto text : timePatterns) ComboBox_AddString(item(ID_TIMEFMT),text);
-        for (auto text : datePatterns) ComboBox_AddString(item(ID_DATEFMT),text);
         for (auto text : weekdayStyles) ComboBox_AddString(item(ID_DAYFMT),text);
-        ComboBox_LimitText(item(ID_DATEFMT),20);
+        for (int id : {ID_DATEFMT,ID_TIMEFMT}) {
+            Edit_LimitText(item(id),20);
+            SetWindowSubclass(item(id),formatKeys,id,0);
+        }
         for (int i = 0; i < maxClocks; ++i)
             SetWindowSubclass(item(ID_GRIP+i),grip,i,DWORD_PTR(this));
         CheckDlgButton(h,ID_STARTUP,fs::exists(shortcut()));
@@ -227,6 +285,15 @@ struct SettingsDialog {
     }
     void command(int id, int code) {
         if (filling) return;
+        if (id == ID_TIMEFMT || id == ID_DATEFMT) {
+            if (code == EN_CHANGE) readFormats();
+            if (code == EN_CHANGE || code == EN_SETFOCUS || code == EN_KILLFOCUS) refresh();
+            return;
+        }
+        if (id == ID_TIME_MENU || id == ID_DATE_MENU) {
+            if (code == BN_CLICKED) presets(id == ID_TIME_MENU ? ID_TIMEFMT : ID_DATEFMT);
+            return;
+        }
         if ((id >= ID_CITY && id < ID_CITY+count()) || (id == ID_ADD && count() < maxClocks)) {
             int index = id == ID_ADD ? count() : id-ID_CITY;
             Picker picker{catalog,item(id),index == count() ? -1 : draft.cities[index]};
@@ -247,22 +314,16 @@ struct SettingsDialog {
         if (id == IDCANCEL) { EndDialog(h,IDCANCEL); return; }
         if (id == ID_RESET) { draft = catalog.defaults(); fill(); return; }
         if (id == IDOK) {
+            readFormats();
+            refresh();
             if (!valid) return;
             catalog.save(draft,checked(ID_STARTUP));
             EndDialog(h,IDOK);
             return;
         }
-        if (code == CBN_SELCHANGE || code == CBN_EDITCHANGE || code == BN_CLICKED) {
+        if (code == CBN_SELCHANGE || code == BN_CLICKED) {
             draft.dateZone = std::max(0,ComboBox_GetCurSel(item(ID_DATEZONE)));
-            draft.timeStyle = std::max(0,ComboBox_GetCurSel(item(ID_TIMEFMT)));
             draft.weekdayStyle = std::max(0,ComboBox_GetCurSel(item(ID_DAYFMT)));
-            if (id == ID_DATEFMT) {
-                wchar_t pattern[32]{};
-                int n = ComboBox_GetCurSel(item(ID_DATEFMT));
-                if (code == CBN_SELCHANGE && n >= 0) ComboBox_GetLBText(item(ID_DATEFMT),n,pattern);
-                else GetDlgItemTextW(h,ID_DATEFMT,pattern,_countof(pattern));
-                draft.datePattern = pattern;
-            }
             draft.flags = checked(ID_FLAGS);
             draft.date = checked(ID_DATE);
             draft.weekday = checked(ID_WEEKDAY);

@@ -12,6 +12,10 @@
 #define ID_PREVIEW 114
 #define ID_NOTE 115
 #define ID_ADD 116
+#define ID_TIME_MENU 117
+#define ID_DATE_MENU 118
+#define ID_TIME_HINT 119
+#define ID_DATE_HINT 153
 #define ID_GRIP 120
 #define ID_CITY 130
 #define ID_REMOVE 140

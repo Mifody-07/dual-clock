@@ -36,7 +36,7 @@ $format = 'dd.MM'
 if ($cfg.clocks) {
     $zones = @($cfg.clocks.zone)
     $index = [int]$cfg.dateIndex
-    $style = $cfg.timeFormat
+    $style = $cfg.timeFormat.Replace('ч','H').Replace('Ч','H').Replace('м','m').Replace('М','m').Replace('M','m').Replace('с','s').Replace('С','s')
     $format = $cfg.dateFormat.Replace('д','d').Replace('Д','d').Replace('м','M').Replace('М','M').Replace('m','M').Replace('г','y').Replace('Г','y')
 }
 $ids = @('First','Second','Third','Fourth')[0..($zones.Count-1)]
