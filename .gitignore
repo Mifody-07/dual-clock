@@ -1,0 +1,5 @@
+/obj/
+/publish/
+/build-*/
+*.zip
+.vs/
