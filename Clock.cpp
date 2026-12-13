@@ -40,9 +40,9 @@ struct Clock {
     c::TextBlock sg, ru;
     x::DispatcherTimer timer;
     event_token tick{};
-    HANDLE file = OpenFileMappingW(FILE_MAP_WRITE, FALSE, mappingName);
-    State* state = file ? static_cast<State*>(MapViewOfFile(file, FILE_MAP_WRITE, 0, 0, sizeof(State))) : nullptr;
-    LONG owner = state ? state->owner : 0;
+    HANDLE file{};
+    State* state{};
+    LONG owner{};
     LONG previous = -1;
     double oldOpacity{};
     bool hadOpacity{};
@@ -53,10 +53,16 @@ struct Clock {
         display.IsHitTestVisible(false);
         display.HorizontalAlignment(x::HorizontalAlignment::Center);
         display.VerticalAlignment(x::VerticalAlignment::Center);
+        // Use the button's padding without increasing its desired size.
+        auto p = g.Padding();
+        display.Margin({-p.Left, -p.Top, -p.Right, -p.Bottom});
         display.Children().Append(row(true, sg));
         display.Children().Append(row(false, ru));
         oldOpacity = stack.Opacity();
         hadOpacity = stack.ReadLocalValue(x::UIElement::OpacityProperty()) != x::DependencyProperty::UnsetValue();
+        file = OpenFileMappingW(FILE_MAP_WRITE, FALSE, mappingName);
+        if (file) state = static_cast<State*>(MapViewOfFile(file, FILE_MAP_WRITE, 0, 0, sizeof(State)));
+        if (state) owner = state->owner;
     }
     ~Clock() {
         if (state) UnmapViewOfFile(state);
