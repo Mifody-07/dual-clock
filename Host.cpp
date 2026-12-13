@@ -147,12 +147,23 @@ struct Host {
                                  0,0,0,0,nullptr,nullptr,cls.hInstance,this);
         if (!h || !SetTimer(h, 1, 1000, nullptr)) return 1;
         update();
+        // Explorer and the host can have different integrity levels. Receive
+        // the gesture via an event, then dispatch locally on our UI thread.
+        Handle request{CreateEventW(nullptr, FALSE, FALSE, menuName)};
+        HANDLE wait{};
+        if (!request.value || !RegisterWaitForSingleObject(&wait, request.value,
+            [](void* window, BOOLEAN) { PostMessageW(static_cast<HWND>(window), menuMessage, 0, 0); },
+            h, INFINITE, WT_EXECUTEDEFAULT)) {
+            DestroyWindow(h);
+            return 1;
+        }
         if (show) PostMessageW(h, settingsMessage, 0, 0);
         MSG message{};
         while (GetMessageW(&message, nullptr, 0, 0) > 0) {
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+        UnregisterWaitEx(wait, INVALID_HANDLE_VALUE);
         DestroyWindow(h);
         return int(message.wParam);
     }

@@ -5,6 +5,7 @@
 
 inline constexpr wchar_t mappingName[] = L"Local\\DualClock.Clock.v3";
 inline constexpr wchar_t stopName[] = L"Local\\DualClock.Stop";
+inline constexpr wchar_t menuName[] = L"Local\\DualClock.Menu.v1";
 inline constexpr wchar_t windowClass[] = L"DualClock.Host.v3";
 inline constexpr UINT menuMessage = WM_APP + 1, settingsMessage = WM_APP + 2;
 

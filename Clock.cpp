@@ -58,25 +58,39 @@ struct Clock {
     double oldOpacity{};
     bool hadOpacity{};
 
+    // The tray handles ContextRequested independently of RightTapped. Consume
+    // both routes but signal the host only once per gesture.
+    static void enableMenu(c::StackPanel const& surface, DWORD ownerId) {
+        auto open = [ownerId, last = std::make_shared<ULONGLONG>(0)]() noexcept {
+            auto now = GetTickCount64();
+            if (*last && now - *last < 250) return true;
+            auto event = OpenEventW(EVENT_MODIFY_STATE, FALSE, menuName);
+            if (!event) return false;
+            AllowSetForegroundWindow(ownerId);
+            bool sent = SetEvent(event) != FALSE;
+            CloseHandle(event);
+            if (!sent) return false;
+            *last = now;
+            return true;
+        };
+        surface.ContextRequested([open](auto&&, x::Input::ContextRequestedEventArgs const& e) noexcept {
+            try { if (open()) e.Handled(true); } catch (...) {}
+        });
+        surface.RightTapped([open](auto&&, x::Input::RightTappedRoutedEventArgs const& e) noexcept {
+            try { if (open()) e.Handled(true); } catch (...) {}
+        });
+    }
+
     Clock(c::Grid const& g, c::StackPanel const& stack, c::TextBlock const& text)
         : grid(g), original(stack), source(text) {
         display.Name(L"DualClock");
         display.Background(x::Media::SolidColorBrush(Windows::UI::Colors::Transparent()));
-        display.RightTapped([](auto&&, x::Input::RightTappedRoutedEventArgs const& e) noexcept {
-            try {
-                if (auto host = FindWindowW(windowClass, nullptr)) {
-                    DWORD pid{};
-                    GetWindowThreadProcessId(host, &pid);
-                    AllowSetForegroundWindow(pid);
-                    if (PostMessageW(host, menuMessage, 0, 0)) e.Handled(true);
-                }
-            } catch (...) {}
-        });
-        display.HorizontalAlignment(x::HorizontalAlignment::Center);
+        display.HorizontalAlignment(x::HorizontalAlignment::Stretch);
         display.VerticalAlignment(x::VerticalAlignment::Center);
         // Reuse the horizontal padding and reserve height for all three rows.
         auto p = g.Padding();
-        display.Margin({-p.Left, 2 - p.Top, -p.Right, 2 - p.Bottom});
+        display.Margin({-p.Left, -p.Top, -p.Right, -p.Bottom});
+        display.Padding({0,2,0,2});
         display.Children().Append(first.line);
         display.Children().Append(second.line);
         date.FontFamily(x::Media::FontFamily(L"Segoe UI"));
@@ -161,6 +175,7 @@ void onClockText(c::TextBlock const& text) {
     if (!clock->refresh()) return;
     try {
         // Keep the original measured and clickable, including the date flyout.
+        Clock::enableMenu(clock->display, clock->owner);
         grid.Children().Append(clock->display);
         stack.Opacity(0);
         clock->timer.Interval(std::chrono::seconds(1));
