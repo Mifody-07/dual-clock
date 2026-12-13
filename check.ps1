@@ -29,36 +29,59 @@ if ($Restored) {
 $file = "$env:LOCALAPPDATA\DualClock\settings.json"
 $cfg = if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json }
 else { @{firstZone='Singapore Standard Time'; secondZone='Russian Standard Time'; showDate=$true; showWeekday=$true} }
-$expectedRows = 2 + [int]($cfg.showDate -or $cfg.showWeekday)
-if ($rows.Count -ne $expectedRows) { throw "Expected $expectedRows rows, found $($rows.Count)." }
+$zones = @($cfg.firstZone,$cfg.secondZone)
+$index = [int]$cfg.dateFromSecond
+$style = 'HH:mm'
+$format = 'dd.MM'
+if ($cfg.clocks) {
+    $zones = @($cfg.clocks.zone)
+    $index = [int]$cfg.dateIndex
+    $style = $cfg.timeFormat
+    $format = $cfg.dateFormat.Replace('д','d').Replace('Д','d').Replace('м','M').Replace('М','M').Replace('m','M').Replace('г','y').Replace('Г','y')
+}
+$ids = @('First','Second','Third','Fourth')[0..($zones.Count-1)]
+if ($cfg.showDate -or $cfg.showWeekday) { $ids += 'Date' }
+if ($cfg.showDate -and $cfg.showWeekday -and $rows.Count -gt $ids.Count) { $ids += 'Weekday' }
+if ($rows.Count -ne $ids.Count) { throw "Expected $($ids.Count) rows, found $($rows.Count)." }
 $now = [datetime]::UtcNow
-$dateZone = if ($cfg.dateFromSecond) { $cfg.secondZone } else { $cfg.firstZone }
-$zones = @{'DualClock.First'=$cfg.firstZone; 'DualClock.Second'=$cfg.secondZone; 'DualClock.Date'=$dateZone}
 $culture = [Globalization.CultureInfo]::GetCultureInfo('ru-RU')
-function ExpectedLabel($time, $id) {
-    if ($id -ne 'DualClock.Date') { return $time.ToString('HH\:mm') }
+$en = [Globalization.CultureInfo]::GetCultureInfo('en-US')
+function CalendarLabel($time) {
     $day = $culture.DateTimeFormat.GetAbbreviatedDayName($time.DayOfWeek)
+    $day = switch -CaseSensitive ($cfg.weekdayFormat) {
+        'ПН' { $day.ToUpperInvariant() }
+        'пн' { $day.ToLowerInvariant() }
+        'Mon' { $time.ToString('ddd',$en) }
+        'MON' { $time.ToString('ddd',$en).ToUpperInvariant() }
+        'Понедельник' { $culture.TextInfo.ToTitleCase($time.ToString('dddd',$culture)) }
+        default { $culture.TextInfo.ToTitleCase($day) }
+    }
     $parts = @()
-    if ($cfg.showDate) { $parts += $time.ToString('dd\.MM') }
-    if ($cfg.showWeekday) { $parts += $culture.TextInfo.ToTitleCase($day) }
+    if ($cfg.showDate) {
+        $month = @('янв','фев','мар','апр','май','июн','июл','авг','сен','окт','ноя','дек')[$time.Month-1]
+        $parts += $time.ToString($format.Replace('MMM',"'$month'"),$en)
+    }
+    if ($cfg.showWeekday) { $parts += $day }
     return $parts -join ' '
 }
-$rects = @{}
-foreach ($row in $rows) {
-    $c = $row.Current
+$calendar = @()
+$bottom = $bounds.Top
+for ($i=0; $i -lt $rows.Count; $i++) {
+    $c = $rows[$i].Current
     $r = $c.BoundingRectangle
-    $time = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId($now, $zones[$c.AutomationId])
-    $expected = ExpectedLabel $time $c.AutomationId
-    if ($time.Second -lt 2 -and !$c.Name.EndsWith($expected)) {
-        $expected = ExpectedLabel ($time.AddMinutes(-1)) $c.AutomationId
+    if ($c.AutomationId -ne "DualClock.$($ids[$i])" -or $r.IsEmpty -or !$bounds.Contains($r) -or $r.Top -lt $bottom) {
+        throw "Unexpected row $($c.AutomationId) at $r."
     }
-    if (!$c.Name.EndsWith($expected) -or $r.IsEmpty -or !$bounds.Contains($r)) {
-        throw "Unexpected row $($c.AutomationId): $($c.Name) at $r, expected $expected."
-    }
-    $rects[$c.AutomationId] = $r
-    "$($c.AutomationId) $expected at $r"
+    $bottom = $r.Bottom
+    if ($i -lt $zones.Count) {
+        $time = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId($now,$zones[$i])
+        if (!(0..2 | Where-Object { $c.Name.EndsWith($time.AddSeconds(-$_).ToString($style,$en)) } | Measure-Object).Count) {
+            throw "Wrong time: $($c.Name), expected $($time.ToString($style,$en))"
+        }
+    } else { $calendar += $c.Name }
+    "$($c.AutomationId) $($c.Name) at $r"
 }
-if ($rects.Count -ne $expectedRows -or $rects['DualClock.First'].Bottom -gt $rects['DualClock.Second'].Top -or
-    ($expectedRows -eq 3 -and $rects['DualClock.Second'].Bottom -gt $rects['DualClock.Date'].Top)) {
-    throw 'Rows missing, overlapping or reversed.'
+$date = [TimeZoneInfo]::ConvertTimeBySystemTimeZoneId($now,$zones[$index])
+if (($calendar -join ' ') -cnotin @((CalendarLabel $date),(CalendarLabel ($date.AddSeconds(-2))))) {
+    throw "Wrong calendar: $calendar"
 }
