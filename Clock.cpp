@@ -23,7 +23,10 @@ struct Row {
         automation::AutomationProperties::SetAutomationId(text, id);
         line.Children().Append(text);
     }
-    void update(int minutes, unsigned place, bool show) {
+    void update(Line const& data, bool show) {
+        line.Visibility(*data.text ? x::Visibility::Visible : x::Visibility::Collapsed);
+        if (!*data.text) return;
+        unsigned place = data.place;
         unsigned wanted = show ? place : 0;
         if (wanted != flagId) {
             if (flagId) line.Children().RemoveAt(1);
@@ -35,10 +38,9 @@ struct Row {
             text.Margin({wanted ? 15.0 : 0.0,0,0,0});
             flagId = wanted;
         }
-        wchar_t value[6];
-        swprintf_s(value, L"%02d:%02d", minutes / 60, minutes % 60);
-        text.Text(value);
-        automation::AutomationProperties::SetName(text, hstring(locations[place].city) + L" " + value);
+        text.FontSize(data.fontTenths / 10.0);
+        text.Text(data.text);
+        automation::AutomationProperties::SetName(text, hstring(locations[place].city) + L" " + data.text);
     }
 };
 
@@ -47,14 +49,15 @@ struct Clock {
     weak_ref<c::StackPanel> original;
     weak_ref<c::TextBlock> source;
     c::StackPanel display;
-    Row first{L"DualClock.First"}, second{L"DualClock.Second"};
-    c::TextBlock date;
+    Row rows[maxClocks]{Row(L"DualClock.First"), Row(L"DualClock.Second"),
+                        Row(L"DualClock.Third"), Row(L"DualClock.Fourth")};
+    c::TextBlock calendar[2];
     x::DispatcherTimer timer;
     event_token tick{};
     HANDLE file{};
     State* state{};
     LONG owner{};
-    LONG64 previous = -1;
+    Snapshot previous{};
     double oldOpacity{};
     bool hadOpacity{};
 
@@ -87,17 +90,18 @@ struct Clock {
         display.Background(x::Media::SolidColorBrush(Windows::UI::Colors::Transparent()));
         display.HorizontalAlignment(x::HorizontalAlignment::Stretch);
         display.VerticalAlignment(x::VerticalAlignment::Center);
-        // Reuse the horizontal padding and reserve height for all three rows.
+        // Reuse the horizontal padding and let XAML measure the visible rows.
         auto p = g.Padding();
         display.Margin({-p.Left, -p.Top, -p.Right, -p.Bottom});
         display.Padding({0,2,0,2});
-        display.Children().Append(first.line);
-        display.Children().Append(second.line);
-        date.FontFamily(x::Media::FontFamily(L"Segoe UI"));
-        date.FontSize(11);
-        date.TextAlignment(x::TextAlignment::Center);
-        automation::AutomationProperties::SetAutomationId(date, L"DualClock.Date");
-        display.Children().Append(date);
+        for (auto& row : rows) display.Children().Append(row.line);
+        for (int i = 0; i < 2; ++i) {
+            auto& label = calendar[i];
+            label.FontFamily(x::Media::FontFamily(L"Segoe UI"));
+            label.TextAlignment(x::TextAlignment::Center);
+            automation::AutomationProperties::SetAutomationId(label, i ? L"DualClock.Weekday" : L"DualClock.Date");
+            display.Children().Append(label);
+        }
         oldOpacity = stack.Opacity();
         hadOpacity = stack.ReadLocalValue(x::UIElement::OpacityProperty()) != x::DependencyProperty::UnsetValue();
         file = OpenFileMappingW(FILE_MAP_WRITE, FALSE, mappingName);
@@ -132,29 +136,28 @@ struct Clock {
             g.ActualWidth() < 46 || g.ActualHeight() < 32 ||
             !GetWindowRect(FindWindowW(L"Shell_TrayWnd", nullptr), &r) ||
             r.right - r.left >= r.bottom - r.top) return false;
-        auto value = InterlockedCompareExchange64(&state->snapshot, 0, 0);
-        if (value != previous) {
-            constexpr const wchar_t* days[]{L"Вс", L"Пн", L"Вт", L"Ср", L"Чт", L"Пт", L"Сб"};
-            auto now = std::bit_cast<Snapshot>(value);
-            if (now.first >= 1440 || now.second >= 1440 || now.weekday >= 7 ||
-                now.place1 >= _countof(locations) || now.place2 >= _countof(locations) ||
-                !now.day || now.day > 31 || !now.month || now.month > 12) return false;
-            first.update(int(now.first), unsigned(now.place1), now.showFlags != 0);
-            second.update(int(now.second), unsigned(now.place2), now.showFlags != 0);
-            wchar_t label[9]{};
-            if (now.showDate) swprintf_s(label, L"%02d.%02d", int(now.day), int(now.month));
-            if (now.showWeekday) {
-                if (now.showDate) wcscat_s(label, L" ");
-                wcscat_s(label, days[now.weekday]);
+        Snapshot value{};
+        if (!state->exchange(value, false)) return *previous.clocks[0].text != 0;
+        if (memcmp(&value, &previous, sizeof value)) {
+            auto valid = [](const Line& line) {
+                return !line.text[31] && line.place < _countof(locations) &&
+                    (!*line.text || (line.fontTenths >= 50 && line.fontTenths <= 120));
+            };
+            for (auto& row : value.clocks) if (!valid(row)) return false;
+            for (auto& row : value.calendar) if (!valid(row)) return false;
+            if (!*value.clocks[0].text || !*value.clocks[1].text) return false;
+            for (int i = 0; i < maxClocks; ++i) rows[i].update(value.clocks[i], value.flags != 0);
+            for (int i = 0; i < 2; ++i) {
+                auto& data = value.calendar[i];
+                calendar[i].Visibility(*data.text ? x::Visibility::Visible : x::Visibility::Collapsed);
+                if (*data.text) calendar[i].FontSize(data.fontTenths / 10.0);
+                calendar[i].Text(data.text);
             }
-            date.Visibility(*label ? x::Visibility::Visible : x::Visibility::Collapsed);
-            if (date.Text() != label) date.Text(label);
             previous = value;
         }
-        if (first.text.Foreground() != text.Foreground()) {
-            first.text.Foreground(text.Foreground());
-            second.text.Foreground(text.Foreground());
-            date.Foreground(text.Foreground());
+        if (rows[0].text.Foreground() != text.Foreground()) {
+            for (auto& row : rows) row.text.Foreground(text.Foreground());
+            for (auto& label : calendar) label.Foreground(text.Foreground());
         }
         InterlockedExchange(&state->rendered, GetTickCount());
         return true;

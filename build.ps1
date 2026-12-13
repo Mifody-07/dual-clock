@@ -12,6 +12,6 @@ try {
     if ($LASTEXITCODE) { throw 'Resource build failed' }
     & cmd.exe /d /c "$envCmd && $cl /LD /Fo:obj\Clock.obj Clock.cpp obj\Flags.res /link /out:$Output\DualClock.Xaml.dll /implib:obj\Clock.lib windowsapp.lib ole32.lib user32.lib"
     if ($LASTEXITCODE) { throw 'DLL build failed' }
-    & cmd.exe /d /c "$envCmd && $cl /Fo:obj\Host.obj Host.cpp obj\Dialog.res /link /subsystem:windows /out:$Output\DualClock.exe user32.lib advapi32.lib windowsapp.lib ole32.lib shell32.lib uuid.lib"
+    & cmd.exe /d /c "$envCmd && $cl /Fo:obj\Host.obj Host.cpp obj\Dialog.res /link /subsystem:windows /out:$Output\DualClock.exe user32.lib advapi32.lib windowsapp.lib ole32.lib shell32.lib uuid.lib comctl32.lib gdi32.lib"
     if ($LASTEXITCODE) { throw 'Host build failed' }
 } finally { Pop-Location }

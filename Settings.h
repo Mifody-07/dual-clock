@@ -1,250 +1,291 @@
 #pragma once
-#include "Shared.h"
-#include "Dialog.h"
-#include <shlobj.h>
-#include <winrt/Windows.Foundation.Collections.h>
-#include <winrt/Windows.Data.Json.h>
-#include <algorithm>
-#include <filesystem>
-#include <fstream>
-#include <vector>
+#include "Picker.h"
 
-namespace fs = std::filesystem;
-namespace json = winrt::Windows::Data::Json;
+struct SettingsDialog {
+    Catalog& catalog;
+    Settings draft;
+    HWND h{};
+    Snapshot preview{};
+    int displayed = maxClocks;
+    int drag = -1;
+    bool filling{};
+    bool valid = true;
 
-inline fs::path folder(REFKNOWNFOLDERID id) {
-    PWSTR name{};
-    winrt::check_hresult(SHGetKnownFolderPath(id, KF_FLAG_CREATE, nullptr, &name));
-    fs::path result(name);
-    CoTaskMemFree(name);
-    return result;
-}
+    HWND item(int id) const { return GetDlgItem(h, id); }
+    bool checked(int id) const { return IsDlgButtonChecked(h, id) == BST_CHECKED; }
+    int count() const { return int(draft.cities.size()); }
+    int px(int units) const { return MulDiv(units, GetDpiForWindow(h), 96); }
 
-inline fs::path shortcut() { return folder(FOLDERID_Startup) / L"DualClock.lnk"; }
-inline fs::path configPath() { return folder(FOLDERID_LocalAppData) / L"DualClock" / L"settings.json"; }
-
-inline void startup(bool enable) {
-    auto path = shortcut();
-    if (!enable) { fs::remove(path); return; }
-    wchar_t exe[MAX_PATH]{};
-    auto length = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    if (!length || length == MAX_PATH) throw std::runtime_error("Bad executable path");
-    winrt::com_ptr<IShellLinkW> link;
-    winrt::check_hresult(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
-                                         IID_PPV_ARGS(link.put())));
-    winrt::check_hresult(link->SetPath(exe));
-    winrt::check_hresult(link->SetArguments(L"--startup"));
-    winrt::check_hresult(link->SetWorkingDirectory(fs::path(exe).parent_path().c_str()));
-    winrt::check_hresult(link.as<IPersistFile>()->Save(path.c_str(), TRUE));
-}
-
-struct Option {
-    DYNAMIC_TIME_ZONE_INFORMATION zone;
-    unsigned place;
-    std::wstring title, search;
-};
-
-struct Settings {
-    int first{}, second{}, dateZone{};
-    bool flags = true, date = true, weekday = true;
-};
-
-inline std::wstring normalize(std::wstring s) {
-    CharLowerBuffW(s.data(), DWORD(s.size()));
-    std::replace(s.begin(), s.end(), L'ё', L'е');
-    std::replace(s.begin(), s.end(), L'-', L' ');
-    return s;
-}
-
-struct Catalog {
-    std::vector<Option> options;
-    Settings current;
-    HWND dialog{};
-
-    Catalog() {
-        std::vector<DYNAMIC_TIME_ZONE_INFORMATION> zones;
-        DYNAMIC_TIME_ZONE_INFORMATION tz{};
-        for (DWORD i = 0; EnumDynamicTimeZoneInformation(i, &tz) == ERROR_SUCCESS; ++i)
-            zones.push_back(tz);
-        auto installed = [&](const wchar_t* id) {
-            return std::any_of(zones.begin(), zones.end(), [&](auto& z) {
-                return !wcscmp(z.TimeZoneKeyName, id);
-            });
-        };
-        for (auto& z : zones) {
-            std::wstring key = z.TimeZoneKeyName;
-            auto before = options.size();
-            for (unsigned i = 1; i < _countof(locations); ++i) {
-                auto& loc = locations[i];
-                if (key != loc.zone) continue;
-                std::wstring id = loc.id;
-                if ((id == L"America/Vancouver" && key == L"Pacific Standard Time" && installed(L"British Columbia Standard Time")) ||
-                    (id == L"America/Edmonton" && key == L"Mountain Standard Time" && installed(L"Alberta Standard Time")) ||
-                    (id == L"America/Winnipeg" && key == L"Central Standard Time" && installed(L"Manitoba Standard Time"))) continue;
-                std::wstring title = loc.city;
-                if (title != loc.country) title += std::wstring(L", ") + loc.country;
-                auto search = title + L" " + loc.english + L" " + loc.code + L" " + key;
-                if (!wcscmp(loc.code, L"US")) search += L" США USA";
-                if (!wcscmp(loc.code, L"GB")) search += L" Англия UK";
-                if (id == L"Europe/Kiev") search += L" Kyiv";
-                if (id == L"Asia/Calcutta") search += L" Kolkata";
-                options.push_back({z, i, title, normalize(search)});
-            }
-            // Keep new, legacy and fixed-offset Windows zones selectable too.
-            if (before == options.size() || key.starts_with(L"UTC")) {
-                options.push_back({z, 0, key, normalize(key + L" " + z.StandardName)});
-            }
+    static void flag(HDC dc, int x, int y, int w, int height, unsigned place) {
+        if (!place) return;
+        auto module = GetModuleHandleW(nullptr);
+        auto resource = FindResourceW(module, MAKEINTRESOURCEW(1), RT_RCDATA);
+        constexpr size_t stride = 27 * 18 * 4;
+        auto index = locations[place].flag;
+        if (!resource || index >= SizeofResource(module, resource)/stride) return;
+        auto pixels = static_cast<const BYTE*>(LockResource(LoadResource(module, resource)));
+        if (!pixels) return;
+        BITMAPINFO info{};
+        info.bmiHeader = {sizeof(BITMAPINFOHEADER),27,-18,1,32,BI_RGB};
+        StretchDIBits(dc, x, y, w, height, 0, 0, 27, 18, pixels + index*stride, &info, DIB_RGB_COLORS, SRCCOPY);
+    }
+    void paint(const DRAWITEMSTRUCT& draw) const {
+        auto dc = draw.hDC;
+        RECT r = draw.rcItem;
+        SetBkMode(dc, TRANSPARENT);
+        if (draw.CtlID == ID_PREVIEW) {
+            FillRect(dc, &r, GetSysColorBrush(COLOR_3DFACE));
+            int height = 4 + count()*16;
+            for (auto& row : preview.calendar) if (*row.text) height += 15;
+            int x = (r.right - px(48))/2;
+            int y = (r.bottom - px(height))/2;
+            RECT box{x,y,x+px(48),y+px(height)};
+            SetDCBrushColor(dc, RGB(28,36,48));
+            FillRect(dc, &box, HBRUSH(GetStockObject(DC_BRUSH)));
+            SetTextColor(dc, RGB(255,255,255));
+            y += px(2);
+            auto print = [&](const Line& line, int rowHeight, bool icon) {
+                if (!*line.text) return;
+                if (icon) flag(dc, x+px(1), y+px(4), px(14), px(9), line.place);
+                RECT label{x+px(icon ? 16 : 0),y,x+px(icon ? 47 : 48),y+px(rowHeight)};
+                auto font = CreateFontW(-MulDiv(line.fontTenths,GetDpiForWindow(h),960),0,0,0,FW_NORMAL,
+                    FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI");
+                auto old = SelectObject(dc, font);
+                DrawTextW(dc, line.text, -1, &label, DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+                SelectObject(dc, old);
+                DeleteObject(font);
+                y += px(rowHeight);
+            };
+            for (auto& row : preview.clocks) print(row, 16, preview.flags && row.place);
+            for (auto& row : preview.calendar) print(row, 15, false);
+            return;
         }
-        if (options.empty()) throw std::runtime_error("No Windows time zones");
-        std::sort(options.begin(), options.end(), [](auto& a, auto& b) { return a.title < b.title; });
-        current = defaults();
-        load();
+        int i = int(draw.CtlID) - ID_CITY;
+        if (i < 0 || i >= count()) return;
+        bool active = (draw.itemState & (ODS_FOCUS | ODS_SELECTED)) || drag == i;
+        FillRect(dc, &r, GetSysColorBrush(COLOR_WINDOW));
+        FrameRect(dc, &r, GetSysColorBrush(active ? COLOR_HIGHLIGHT : COLOR_ACTIVEBORDER));
+        auto& opt = catalog.options[draft.cities[i]];
+        auto title = optionLabel(opt);
+        int center = r.bottom/2;
+        flag(dc, px(8), center-px(6), px(18), px(12), opt.place);
+        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+        r.left += px(32);
+        r.right -= px(24);
+        DrawTextW(dc, title.c_str(), -1, &r, DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+        int x = r.right+px(12);
+        auto pen = SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCPenColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+        MoveToEx(dc,x-px(4),center-px(2),nullptr);
+        LineTo(dc,x,center+px(2));
+        LineTo(dc,x+px(4),center-px(2));
+        SelectObject(dc, pen);
     }
-
-    int find(std::wstring_view zone, std::wstring_view id, int fallback) const {
-        for (int i = 0; i < int(options.size()); ++i) {
-            auto& opt = options[i];
-            if (opt.zone.TimeZoneKeyName == zone && locations[opt.place].id == id) return i;
-        }
-        return fallback;
-    }
-    Settings defaults() const {
-        return {find(L"Singapore Standard Time", L"Asia/Singapore", 0),
-                find(L"Russian Standard Time", L"Europe/Moscow", 0)};
-    }
-    void load() {
-        std::ifstream input(configPath(), std::ios::binary);
-        if (!input) return;
-        try {
-            std::string bytes((std::istreambuf_iterator<char>(input)), {});
-            auto obj = json::JsonObject::Parse(winrt::to_hstring(bytes));
-            Settings cfg = defaults();
-            cfg.first = find(obj.GetNamedString(L"firstZone"), obj.GetNamedString(L"firstCity"), cfg.first);
-            cfg.second = find(obj.GetNamedString(L"secondZone"), obj.GetNamedString(L"secondCity"), cfg.second);
-            cfg.dateZone = obj.GetNamedBoolean(L"dateFromSecond", false);
-            cfg.flags = obj.GetNamedBoolean(L"showFlags", true);
-            cfg.date = obj.GetNamedBoolean(L"showDate", true);
-            cfg.weekday = obj.GetNamedBoolean(L"showWeekday", true);
-            current = cfg;
-        } catch (winrt::hresult_error const&) { /* Use defaults for damaged JSON. */ }
-    }
-    void save(Settings cfg, bool autorun) {
-        json::JsonObject obj;
-        auto& a = options.at(cfg.first);
-        auto& b = options.at(cfg.second);
-        using J = json::JsonValue;
-        obj.Insert(L"firstZone", J::CreateStringValue(a.zone.TimeZoneKeyName));
-        obj.Insert(L"secondZone", J::CreateStringValue(b.zone.TimeZoneKeyName));
-        obj.Insert(L"firstCity", J::CreateStringValue(locations[a.place].id));
-        obj.Insert(L"secondCity", J::CreateStringValue(locations[b.place].id));
-        obj.Insert(L"dateFromSecond", J::CreateBooleanValue(cfg.dateZone != 0));
-        obj.Insert(L"showFlags", J::CreateBooleanValue(cfg.flags));
-        obj.Insert(L"showDate", J::CreateBooleanValue(cfg.date));
-        obj.Insert(L"showWeekday", J::CreateBooleanValue(cfg.weekday));
-        auto path = configPath();
-        fs::create_directories(path.parent_path());
-        auto temp = path.parent_path() / L"settings.tmp";
-        std::ofstream out;
-        out.exceptions(std::ios::badbit | std::ios::failbit);
-        out.open(temp, std::ios::binary | std::ios::trunc);
-        out << winrt::to_string(obj.Stringify()) << '\n';
-        out.close();
-        startup(autorun);
-        fs::rename(temp, path);
-        current = cfg;
-    }
-
-    void filter(int side, int chosen) {
-        wchar_t buf[128]{};
-        GetDlgItemTextW(dialog, ID_SEARCH1 + side, buf, _countof(buf));
-        auto query = normalize(buf);
-        auto list = GetDlgItem(dialog, ID_LIST1 + side);
-        SendMessageW(list, WM_SETREDRAW, FALSE, 0);
-        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+    void refresh() {
         SYSTEMTIME utc{};
         GetSystemTime(&utc);
-        int selection = 0;
-        for (int i = 0; i < int(options.size()); ++i) {
-            auto& opt = options[i];
-            if (opt.search.find(query) == std::wstring::npos) continue;
-            SYSTEMTIME local{};
-            if (!SystemTimeToTzSpecificLocalTimeEx(&opt.zone, &utc, &local)) continue;
-            FILETIME f{}, g{};
-            SystemTimeToFileTime(&utc, &f);
-            SystemTimeToFileTime(&local, &g);
-            int offset = int((std::bit_cast<INT64>(g) - std::bit_cast<INT64>(f)) / 600000000);
-            wchar_t label[256];
-            swprintf_s(label, L"%s (UTC%c%02d:%02d)", opt.title.c_str(),
-                       offset >= 0 ? L'+' : L'-', abs(offset)/60, abs(offset)%60);
-            auto idx = SendMessageW(list, LB_ADDSTRING, 0, LPARAM(label));
-            SendMessageW(list, LB_SETITEMDATA, idx, i);
-            if (chosen == i) selection = int(idx);
+        valid = !draft.date || !dateLabel(draft.datePattern, utc).empty();
+        auto value = catalog.formatter.format(draft, catalog.options, utc);
+        if (memcmp(&value, &preview, sizeof value)) {
+            preview = value;
+            InvalidateRect(item(ID_PREVIEW), nullptr, FALSE);
         }
-        SendMessageW(list, LB_SETCURSEL, selection, 0);
-        SendMessageW(list, LB_SETHORIZONTALEXTENT, GetDpiForWindow(dialog) * 6, 0);
-        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
-        InvalidateRect(list, nullptr, TRUE);
+        bool reduced = false;
+        for (auto& row : preview.calendar) reduced |= *row.text && row.fontTenths < 90;
+        for (auto& row : preview.clocks) reduced |= *row.text && row.fontTenths < 90;
+        PCWSTR note = !valid ? L"Проверь формат даты. Примеры: dd.MM, дд.мм.гг, yyyy-MM-dd."
+            : reduced ? L"Строка шире панели. Шрифт уменьшен. Для крупных цифр выбери короткий формат."
+            : *preview.calendar[1].text ? L"День недели перенесён на отдельную строку."
+            : L"Можно ввести свой формат даты, например дд.мм.гг.";
+        wchar_t old[160]{};
+        GetDlgItemTextW(h, ID_NOTE, old, _countof(old));
+        if (wcscmp(old, note)) SetDlgItemTextW(h, ID_NOTE, note);
+        EnableWindow(item(IDOK), valid);
+        EnableWindow(item(ID_DATEZONE), draft.date || draft.weekday);
+        EnableWindow(item(ID_DATEFMT), draft.date);
+        EnableWindow(item(ID_DAYFMT), draft.weekday);
     }
-    void fill(Settings cfg) {
-        for (int i = 0; i < 2; ++i) {
-            SetDlgItemTextW(dialog, ID_SEARCH1+i, L"");
-            filter(i, i ? cfg.second : cfg.first);
+    void arrange() {
+        int n = count();
+        if (displayed != n) {
+            RECT step{0,0,0,23};
+            MapDialogRect(h, &step);
+            int dy = (n-displayed)*step.bottom;
+            RECT window{}, add{};
+            GetWindowRect(h, &window);
+            GetWindowRect(item(ID_ADD), &add);
+            for (auto child = GetWindow(h,GW_CHILD); child; child = GetWindow(child,GW_HWNDNEXT)) {
+                RECT r{};
+                GetWindowRect(child, &r);
+                int id = GetDlgCtrlID(child);
+                if (r.top < add.top || (id >= ID_GRIP && id < ID_REMOVE+maxClocks)) continue;
+                POINT p{r.left,r.top};
+                ScreenToClient(h, &p);
+                SetWindowPos(child,nullptr,p.x,p.y+dy,0,0,SWP_NOZORDER|SWP_NOSIZE|SWP_NOACTIVATE);
+            }
+            MONITORINFO mi{sizeof(MONITORINFO)};
+            GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mi);
+            int height = window.bottom-window.top+dy;
+            int y = std::max<int>(mi.rcWork.top, std::min<int>(window.top-dy/2, mi.rcWork.bottom-height));
+            SetWindowPos(h,nullptr,window.left,y,window.right-window.left,height,SWP_NOZORDER|SWP_NOACTIVATE);
+            displayed = n;
         }
-        SendDlgItemMessageW(dialog, ID_DATEZONE, CB_SETCURSEL, cfg.dateZone, 0);
-        CheckDlgButton(dialog, ID_FLAGS, cfg.flags);
-        CheckDlgButton(dialog, ID_DATE, cfg.date);
-        CheckDlgButton(dialog, ID_WEEKDAY, cfg.weekday);
+        auto zone = item(ID_DATEZONE);
+        ComboBox_ResetContent(zone);
+        for (int i = 0; i < maxClocks; ++i) {
+            for (int base : {ID_GRIP,ID_CITY,ID_REMOVE})
+                ShowWindow(item(base+i),i < n && (base != ID_REMOVE || n > 2) ? SW_SHOWNA : SW_HIDE);
+            if (i >= n) continue;
+            auto title = optionLabel(catalog.options[draft.cities[i]]);
+            SetDlgItemTextW(h,ID_CITY+i,title.c_str());
+            InvalidateRect(item(ID_CITY+i),nullptr,FALSE);
+            ComboBox_AddString(zone,title.c_str());
+        }
+        ComboBox_SetCurSel(zone,draft.dateZone);
+        EnableWindow(item(ID_ADD), n < maxClocks);
+        refresh();
     }
-    int selection(int id) {
-        auto index = SendDlgItemMessageW(dialog, id, LB_GETCURSEL, 0, 0);
-        return index == LB_ERR ? -1 : int(SendDlgItemMessageW(dialog, id, LB_GETITEMDATA, index, 0));
+    void fill() {
+        filling = true;
+        ComboBox_SetCurSel(item(ID_TIMEFMT),draft.timeStyle);
+        SetDlgItemTextW(h,ID_DATEFMT,draft.datePattern.c_str());
+        ComboBox_SetCurSel(item(ID_DAYFMT),draft.weekdayStyle);
+        CheckDlgButton(h,ID_FLAGS,draft.flags);
+        CheckDlgButton(h,ID_DATE,draft.date);
+        CheckDlgButton(h,ID_WEEKDAY,draft.weekday);
+        arrange();
+        filling = false;
+    }
+    void reorder(int from, int to) {
+        if (to < 0 || to >= count() || from == to) return;
+        draft.move(from,to);
+        arrange();
+        SetFocus(item(ID_GRIP+to));
+    }
+    static LRESULT CALLBACK grip(HWND button, UINT msg, WPARAM w, LPARAM l, UINT_PTR id, DWORD_PTR data) noexcept {
+        auto self = reinterpret_cast<SettingsDialog*>(data);
+        try {
+            if (msg == WM_SETCURSOR) { SetCursor(LoadCursorW(nullptr,IDC_SIZEALL)); return TRUE; }
+            if (msg == WM_GETDLGCODE && (w == VK_UP || w == VK_DOWN)) return DLGC_WANTMESSAGE;
+            if (msg == WM_KEYDOWN && (w == VK_UP || w == VK_DOWN)) {
+                self->reorder(int(id), int(id) + (w == VK_UP ? -1 : 1));
+                return 0;
+            }
+            if (msg == WM_LBUTTONDOWN) {
+                self->drag = int(id);
+                SetCapture(button);
+                SetFocus(button);
+                InvalidateRect(self->item(ID_CITY+int(id)),nullptr,FALSE);
+                return 0;
+            }
+            if (msg == WM_MOUSEMOVE && GetCapture() == button && self->drag >= 0) {
+                POINT pt{GET_X_LPARAM(l),GET_Y_LPARAM(l)};
+                ClientToScreen(button,&pt);
+                for (int i = 0; i < self->count(); ++i) {
+                    RECT r{};
+                    GetWindowRect(self->item(ID_GRIP+i),&r);
+                    if (pt.y >= r.top && pt.y < r.bottom && i != self->drag) {
+                        int old = self->drag;
+                        self->drag = i;
+                        self->reorder(old,i);
+                        break;
+                    }
+                }
+                return 0;
+            }
+            if (msg == WM_LBUTTONUP && GetCapture() == button) { ReleaseCapture(); return 0; }
+            if (msg == WM_CAPTURECHANGED && self->drag >= 0) {
+                InvalidateRect(self->item(ID_CITY+self->drag),nullptr,FALSE);
+                self->drag = -1;
+            }
+        } catch (...) { if (GetCapture() == button) ReleaseCapture(); }
+        return DefSubclassProc(button,msg,w,l);
+    }
+    void init() {
+        for (auto text : timePatterns) ComboBox_AddString(item(ID_TIMEFMT),text);
+        for (auto text : datePatterns) ComboBox_AddString(item(ID_DATEFMT),text);
+        for (auto text : weekdayStyles) ComboBox_AddString(item(ID_DAYFMT),text);
+        ComboBox_LimitText(item(ID_DATEFMT),20);
+        for (int i = 0; i < maxClocks; ++i)
+            SetWindowSubclass(item(ID_GRIP+i),grip,i,DWORD_PTR(this));
+        CheckDlgButton(h,ID_STARTUP,fs::exists(shortcut()));
+        fill();
+        SetTimer(h,1,1000,nullptr);
+        SetForegroundWindow(h);
+    }
+    void command(int id, int code) {
+        if (filling) return;
+        if ((id >= ID_CITY && id < ID_CITY+count()) || (id == ID_ADD && count() < maxClocks)) {
+            int index = id == ID_ADD ? count() : id-ID_CITY;
+            Picker picker{catalog,item(id),index == count() ? -1 : draft.cities[index]};
+            int picked = picker.choose();
+            if (picked < 0) return;
+            if (index == count()) draft.cities.push_back(picked);
+            else draft.cities[index] = picked;
+            arrange();
+            SetFocus(item(ID_CITY+index));
+            return;
+        }
+        if (id >= ID_REMOVE && id < ID_REMOVE+count()) {
+            draft.remove(id-ID_REMOVE);
+            arrange();
+            SetFocus(item(ID_ADD));
+            return;
+        }
+        if (id == IDCANCEL) { EndDialog(h,IDCANCEL); return; }
+        if (id == ID_RESET) { draft = catalog.defaults(); fill(); return; }
+        if (id == IDOK) {
+            if (!valid) return;
+            catalog.save(draft,checked(ID_STARTUP));
+            EndDialog(h,IDOK);
+            return;
+        }
+        if (code == CBN_SELCHANGE || code == CBN_EDITCHANGE || code == BN_CLICKED) {
+            draft.dateZone = std::max(0,ComboBox_GetCurSel(item(ID_DATEZONE)));
+            draft.timeStyle = std::max(0,ComboBox_GetCurSel(item(ID_TIMEFMT)));
+            draft.weekdayStyle = std::max(0,ComboBox_GetCurSel(item(ID_DAYFMT)));
+            if (id == ID_DATEFMT) {
+                wchar_t pattern[32]{};
+                int n = ComboBox_GetCurSel(item(ID_DATEFMT));
+                if (code == CBN_SELCHANGE && n >= 0) ComboBox_GetLBText(item(ID_DATEFMT),n,pattern);
+                else GetDlgItemTextW(h,ID_DATEFMT,pattern,_countof(pattern));
+                draft.datePattern = pattern;
+            }
+            draft.flags = checked(ID_FLAGS);
+            draft.date = checked(ID_DATE);
+            draft.weekday = checked(ID_WEEKDAY);
+            refresh();
+        }
     }
     static INT_PTR CALLBACK proc(HWND h, UINT msg, WPARAM w, LPARAM l) noexcept {
-        auto self = reinterpret_cast<Catalog*>(GetWindowLongPtrW(h, DWLP_USER));
+        auto self = reinterpret_cast<SettingsDialog*>(GetWindowLongPtrW(h,DWLP_USER));
         try {
             if (msg == WM_INITDIALOG) {
-                self = reinterpret_cast<Catalog*>(l);
-                SetWindowLongPtrW(h, DWLP_USER, l);
-                self->dialog = h;
-                for (auto title : {L"По верхним часам", L"По нижним часам"})
-                    SendDlgItemMessageW(h, ID_DATEZONE, CB_ADDSTRING, 0, LPARAM(title));
-                self->fill(self->current);
-                CheckDlgButton(h, ID_STARTUP, fs::exists(shortcut()));
-                SetForegroundWindow(h);
+                self = reinterpret_cast<SettingsDialog*>(l);
+                SetWindowLongPtrW(h,DWLP_USER,l);
+                self->catalog.dialog = self->h = h;
+                self->init();
                 return TRUE;
             }
-            if (!self || msg != WM_COMMAND) return FALSE;
-            switch (LOWORD(w)) {
-            case ID_SEARCH1: case ID_SEARCH2:
-                if (HIWORD(w) == EN_CHANGE) self->filter(LOWORD(w)-ID_SEARCH1, -1);
-                return TRUE;
-            case ID_RESET:
-                self->fill(self->defaults());
-                return TRUE;
-            case IDOK: {
-                auto checked = [h](int id) { return IsDlgButtonChecked(h, id) == BST_CHECKED; };
-                Settings cfg{self->selection(ID_LIST1), self->selection(ID_LIST2),
-                    int(SendDlgItemMessageW(h, ID_DATEZONE, CB_GETCURSEL, 0, 0)),
-                    checked(ID_FLAGS), checked(ID_DATE), checked(ID_WEEKDAY)};
-                if (cfg.first < 0 || cfg.second < 0) {
-                    MessageBoxW(h, L"Выбери по одному городу в каждом списке.", L"DualClock", MB_ICONINFORMATION);
-                    return TRUE;
-                }
-                self->save(cfg, checked(ID_STARTUP));
-                EndDialog(h, IDOK);
-                return TRUE;
-            }
-            case IDCANCEL: EndDialog(h, IDCANCEL); return TRUE;
+            if (!self) return FALSE;
+            switch (msg) {
+            case WM_TIMER: self->refresh(); return TRUE;
+            case WM_DRAWITEM: self->paint(*reinterpret_cast<DRAWITEMSTRUCT*>(l)); return TRUE;
+            case WM_COMMAND: self->command(LOWORD(w),HIWORD(w)); return TRUE;
+            case WM_CLOSE: EndDialog(h,IDCANCEL); return TRUE;
             }
         } catch (...) {
-            MessageBoxW(h, L"Не удалось применить настройки. Проверь доступ к профилю Windows.",
-                        L"DualClock", MB_ICONERROR);
+            if (msg == WM_TIMER) KillTimer(h,1);
+            MessageBoxW(h,L"Не удалось применить настройки. Проверь доступ к профилю Windows.",L"DualClock",MB_ICONERROR);
         }
         return FALSE;
     }
-    void open(HWND host) {
-        if (dialog) { SetForegroundWindow(dialog); return; }
-        DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(ID_SETTINGS), host, proc, LPARAM(this));
-        dialog = nullptr;
-    }
 };
+
+inline void Catalog::open(HWND host) {
+    if (dialog) { SetForegroundWindow(dialog); return; }
+    SettingsDialog window{*this,current};
+    DialogBoxParamW(GetModuleHandleW(nullptr),MAKEINTRESOURCEW(ID_SETTINGS),host,
+                    SettingsDialog::proc,LPARAM(&window));
+    dialog = nullptr;
+}

@@ -1,12 +1,20 @@
 #pragma once
 #define ID_SETTINGS 100
-#define ID_SEARCH1 101
-#define ID_SEARCH2 102
-#define ID_LIST1 103
-#define ID_LIST2 104
 #define ID_DATEZONE 105
 #define ID_FLAGS 106
 #define ID_DATE 107
 #define ID_WEEKDAY 108
 #define ID_STARTUP 109
 #define ID_RESET 110
+#define ID_TIMEFMT 111
+#define ID_DATEFMT 112
+#define ID_DAYFMT 113
+#define ID_PREVIEW 114
+#define ID_NOTE 115
+#define ID_ADD 116
+#define ID_GRIP 120
+#define ID_CITY 130
+#define ID_REMOVE 140
+#define ID_PICK 150
+#define ID_SEARCH 151
+#define ID_RESULTS 152

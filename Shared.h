@@ -3,7 +3,7 @@
 #include <windows.h>
 #include <bit>
 
-inline constexpr wchar_t mappingName[] = L"Local\\DualClock.Clock.v3";
+inline constexpr wchar_t mappingName[] = L"Local\\DualClock.Clock.v4";
 inline constexpr wchar_t stopName[] = L"Local\\DualClock.Stop";
 inline constexpr wchar_t menuName[] = L"Local\\DualClock.Menu.v1";
 inline constexpr wchar_t windowClass[] = L"DualClock.Host.v3";
@@ -19,22 +19,34 @@ inline constexpr Location locations[] = {
 };
 static_assert(_countof(locations) <= 1024);
 
-// Publish a single atomic value so midnight cannot mix two different dates.
-struct Snapshot {
-    UINT64 first : 11, second : 11;
-    UINT64 day : 5, month : 4, weekday : 3;
-    UINT64 showDate : 1, showWeekday : 1, showFlags : 1;
-    UINT64 place1 : 10, place2 : 10, reserved : 7;
+constexpr int maxClocks = 4;
+struct Line {
+    wchar_t text[32]{};
+    unsigned place{};
+    int fontTenths{};
 };
-static_assert(sizeof(Snapshot) == sizeof(LONG64));
+struct Snapshot {
+    Line clocks[maxClocks]{}, calendar[2]{};
+    int flags{};
+};
 
 // Only the host writes owner, heartbeat and the snapshot. Only the
 // XAML thread writes rendered. GetTickCount differences allow wraparound.
 struct State {
     LONG owner;
     LONG heartbeat;
-    alignas(8) LONG64 snapshot;
+    LONG busy;
+    Snapshot snapshot;
     LONG rendered;
+
+    // Never block the Explorer UI thread. A busy reader/writer skips one tick.
+    bool exchange(Snapshot& value, bool write) noexcept {
+        if (InterlockedCompareExchange(&busy, 1, 0)) return false;
+        if (write) snapshot = value;
+        else value = snapshot;
+        InterlockedExchange(&busy, 0);
+        return true;
+    }
 };
 
 inline DWORD age(LONG tick) { return GetTickCount() - DWORD(tick); }

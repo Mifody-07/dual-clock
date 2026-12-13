@@ -12,17 +12,6 @@ struct Handle {
     ~Handle() { if (value) CloseHandle(value); }
 };
 
-static SYSTEMTIME localTime(const SYSTEMTIME& utc, DYNAMIC_TIME_ZONE_INFORMATION& tz) {
-    SYSTEMTIME local{};
-    if (!SystemTimeToTzSpecificLocalTimeEx(&tz, &utc, &local))
-        throw std::runtime_error("Time conversion failed");
-    return local;
-}
-
-static WORD minutes(const SYSTEMTIME& local) {
-    return WORD(local.wHour * 60 + local.wMinute);
-}
-
 static DWORD verticalShell() {
     HWND bar = FindWindowW(L"Shell_TrayWnd", nullptr);
     RECT r{};
@@ -66,15 +55,8 @@ struct Host {
     void update() {
         SYSTEMTIME utc{};
         GetSystemTime(&utc);
-        auto cfg = catalog.current;
-        auto& a = catalog.options[cfg.first];
-        auto& b = catalog.options[cfg.second];
-        auto t1 = localTime(utc, a.zone);
-        auto t2 = localTime(utc, b.zone);
-        auto& date = cfg.dateZone ? t2 : t1;
-        Snapshot now{minutes(t1), minutes(t2), date.wDay, date.wMonth, date.wDayOfWeek,
-                     cfg.date, cfg.weekday, cfg.flags, a.place, b.place, 0};
-        InterlockedExchange64(&state->snapshot, std::bit_cast<LONG64>(now));
+        auto now = catalog.formatter.format(catalog.current, catalog.options, utc);
+        state->exchange(now, true);
         InterlockedExchange(&state->heartbeat, GetTickCount());
         InterlockedExchange(&state->owner, GetCurrentProcessId());
         DWORD shell = verticalShell();
@@ -201,6 +183,7 @@ static int run(PCWSTR args) {
     if (!file.value) return 1;
     auto s = static_cast<State*>(MapViewOfFile(file.value, FILE_MAP_WRITE, 0, 0, sizeof(State)));
     if (!s) return 1;
+    InterlockedExchange(&s->busy, 0);
     InterlockedExchange(&s->rendered, GetTickCount() - 30000);
     Host host(s, stop.value, path);
     int result = host.loop(!_wcsicmp(args, L"--settings"));
