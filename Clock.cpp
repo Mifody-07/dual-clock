@@ -3,41 +3,52 @@
 #include "Shared.h"
 #include "Flags.h"
 #include <winrt/Windows.UI.Xaml.Automation.h>
+#include <winrt/Windows.UI.Xaml.Input.h>
 #include <memory>
 
 using namespace winrt;
 namespace automation = x::Automation;
 
-static c::Grid row(bool singapore, c::TextBlock const& text) {
+struct Row {
     c::Grid line;
-    line.Height(16);
-    line.Width(46);
-    auto flag = flags::make(singapore);
-    flag.HorizontalAlignment(x::HorizontalAlignment::Left);
-    line.Children().Append(flag);
-    text.FontFamily(x::Media::FontFamily(L"Segoe UI"));
-    text.FontSize(11.5);
-    text.Margin({15,0,0,0});
-    text.VerticalAlignment(x::VerticalAlignment::Center);
-    text.TextAlignment(x::TextAlignment::Center);
-    automation::AutomationProperties::SetAutomationId(text, singapore ? L"DualClock.SG" : L"DualClock.RU");
-    line.Children().Append(text);
-    return line;
-}
-
-static void setTime(c::TextBlock const& text, int minutes, const wchar_t* city) {
-    wchar_t value[6];
-    swprintf_s(value, L"%02d:%02d", minutes / 60, minutes % 60);
-    text.Text(value);
-    automation::AutomationProperties::SetName(text, hstring(city) + L" " + value);
-}
+    c::TextBlock text;
+    unsigned flagId = 0;
+    explicit Row(const wchar_t* id) {
+        line.Height(16);
+        line.Width(46);
+        text.FontFamily(x::Media::FontFamily(L"Segoe UI"));
+        text.FontSize(11.5);
+        text.VerticalAlignment(x::VerticalAlignment::Center);
+        text.TextAlignment(x::TextAlignment::Center);
+        automation::AutomationProperties::SetAutomationId(text, id);
+        line.Children().Append(text);
+    }
+    void update(int minutes, unsigned place, bool show) {
+        unsigned wanted = show ? place : 0;
+        if (wanted != flagId) {
+            if (flagId) line.Children().RemoveAt(1);
+            if (wanted) {
+                auto flag = flags::make(locations[wanted]);
+                flag.HorizontalAlignment(x::HorizontalAlignment::Left);
+                line.Children().Append(flag);
+            }
+            text.Margin({wanted ? 15.0 : 0.0,0,0,0});
+            flagId = wanted;
+        }
+        wchar_t value[6];
+        swprintf_s(value, L"%02d:%02d", minutes / 60, minutes % 60);
+        text.Text(value);
+        automation::AutomationProperties::SetName(text, hstring(locations[place].city) + L" " + value);
+    }
+};
 
 struct Clock {
     weak_ref<c::Grid> grid;
     weak_ref<c::StackPanel> original;
     weak_ref<c::TextBlock> source;
     c::StackPanel display;
-    c::TextBlock sg, ru, date;
+    Row first{L"DualClock.First"}, second{L"DualClock.Second"};
+    c::TextBlock date;
     x::DispatcherTimer timer;
     event_token tick{};
     HANDLE file{};
@@ -50,14 +61,24 @@ struct Clock {
     Clock(c::Grid const& g, c::StackPanel const& stack, c::TextBlock const& text)
         : grid(g), original(stack), source(text) {
         display.Name(L"DualClock");
-        display.IsHitTestVisible(false);
+        display.Background(x::Media::SolidColorBrush(Windows::UI::Colors::Transparent()));
+        display.RightTapped([](auto&&, x::Input::RightTappedRoutedEventArgs const& e) noexcept {
+            try {
+                if (auto host = FindWindowW(windowClass, nullptr)) {
+                    DWORD pid{};
+                    GetWindowThreadProcessId(host, &pid);
+                    AllowSetForegroundWindow(pid);
+                    if (PostMessageW(host, menuMessage, 0, 0)) e.Handled(true);
+                }
+            } catch (...) {}
+        });
         display.HorizontalAlignment(x::HorizontalAlignment::Center);
         display.VerticalAlignment(x::VerticalAlignment::Center);
         // Reuse the horizontal padding and reserve height for all three rows.
         auto p = g.Padding();
         display.Margin({-p.Left, 2 - p.Top, -p.Right, 2 - p.Bottom});
-        display.Children().Append(row(true, sg));
-        display.Children().Append(row(false, ru));
+        display.Children().Append(first.line);
+        display.Children().Append(second.line);
         date.FontFamily(x::Media::FontFamily(L"Segoe UI"));
         date.FontSize(11);
         date.TextAlignment(x::TextAlignment::Center);
@@ -101,18 +122,24 @@ struct Clock {
         if (value != previous) {
             constexpr const wchar_t* days[]{L"Вс", L"Пн", L"Вт", L"Ср", L"Чт", L"Пт", L"Сб"};
             auto now = std::bit_cast<Snapshot>(value);
-            if (now.singapore >= 1440 || now.moscow >= 1440 || now.weekday >= 7 ||
+            if (now.first >= 1440 || now.second >= 1440 || now.weekday >= 7 ||
+                now.place1 >= _countof(locations) || now.place2 >= _countof(locations) ||
                 !now.day || now.day > 31 || !now.month || now.month > 12) return false;
-            setTime(sg, now.singapore, L"Сингапур");
-            setTime(ru, now.moscow, L"Москва");
-            wchar_t label[9];
-            swprintf_s(label, L"%02d.%02d %s", now.day, now.month, days[now.weekday]);
+            first.update(int(now.first), unsigned(now.place1), now.showFlags != 0);
+            second.update(int(now.second), unsigned(now.place2), now.showFlags != 0);
+            wchar_t label[9]{};
+            if (now.showDate) swprintf_s(label, L"%02d.%02d", int(now.day), int(now.month));
+            if (now.showWeekday) {
+                if (now.showDate) wcscat_s(label, L" ");
+                wcscat_s(label, days[now.weekday]);
+            }
+            date.Visibility(*label ? x::Visibility::Visible : x::Visibility::Collapsed);
             if (date.Text() != label) date.Text(label);
             previous = value;
         }
-        if (sg.Foreground() != text.Foreground()) {
-            sg.Foreground(text.Foreground());
-            ru.Foreground(text.Foreground());
+        if (first.text.Foreground() != text.Foreground()) {
+            first.text.Foreground(text.Foreground());
+            second.text.Foreground(text.Foreground());
             date.Foreground(text.Foreground());
         }
         InterlockedExchange(&state->rendered, GetTickCount());

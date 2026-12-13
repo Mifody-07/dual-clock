@@ -8,8 +8,10 @@ try {
     New-Item obj,$Output -ItemType Directory -Force | Out-Null
     $envCmd = "call `"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul"
     $cl = 'cl /nologo /std:c++20 /utf-8 /EHsc /W4 /O2 /MT /DUNICODE /D_UNICODE'
-    & cmd.exe /d /c "$envCmd && $cl /LD /Fo:obj\Clock.obj Clock.cpp /link /out:$Output\DualClock.Xaml.dll /implib:obj\Clock.lib windowsapp.lib ole32.lib user32.lib"
+    & cmd.exe /d /c "$envCmd && rc /nologo /fo obj\Flags.res Flags.rc && rc /nologo /fo obj\Dialog.res Dialog.rc"
+    if ($LASTEXITCODE) { throw 'Resource build failed' }
+    & cmd.exe /d /c "$envCmd && $cl /LD /Fo:obj\Clock.obj Clock.cpp obj\Flags.res /link /out:$Output\DualClock.Xaml.dll /implib:obj\Clock.lib windowsapp.lib ole32.lib user32.lib"
     if ($LASTEXITCODE) { throw 'DLL build failed' }
-    & cmd.exe /d /c "$envCmd && $cl /Fo:obj\Host.obj Host.cpp /link /subsystem:windows /out:$Output\DualClock.exe user32.lib advapi32.lib windowsapp.lib"
+    & cmd.exe /d /c "$envCmd && $cl /Fo:obj\Host.obj Host.cpp obj\Dialog.res /link /subsystem:windows /out:$Output\DualClock.exe user32.lib advapi32.lib windowsapp.lib ole32.lib shell32.lib uuid.lib"
     if ($LASTEXITCODE) { throw 'Host build failed' }
 } finally { Pop-Location }

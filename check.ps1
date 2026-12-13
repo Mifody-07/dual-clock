@@ -10,7 +10,7 @@ $bounds = $bar.Current.BoundingRectangle
 if ($bounds.Width -ge $bounds.Height) { throw 'The primary taskbar is not vertical.' }
 $scope = [System.Windows.Automation.TreeScope]::Descendants
 $all = $bar.FindAll($scope, [System.Windows.Automation.Condition]::TrueCondition)
-$rows = @($all | Where-Object { $_.Current.AutomationId -in 'DualClock.SG','DualClock.RU','DualClock.Date' })
+$rows = @($all | Where-Object { $_.Current.AutomationId -like 'DualClock.*' -and !$_.Current.IsOffscreen })
 if ($Restored) {
     if ($rows.Count) { throw 'DualClock is still visible.' }
     $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
@@ -26,14 +26,22 @@ if ($Restored) {
     "Original clock: $($stock.Current.Name)"
     return
 }
-if ($rows.Count -ne 3) { throw "Expected three rows, found $($rows.Count)." }
+$file = "$env:LOCALAPPDATA\DualClock\settings.json"
+$cfg = if (Test-Path -LiteralPath $file) { Get-Content -LiteralPath $file -Raw -Encoding UTF8 | ConvertFrom-Json }
+else { @{firstZone='Singapore Standard Time'; secondZone='Russian Standard Time'; showDate=$true; showWeekday=$true} }
+$expectedRows = 2 + [int]($cfg.showDate -or $cfg.showWeekday)
+if ($rows.Count -ne $expectedRows) { throw "Expected $expectedRows rows, found $($rows.Count)." }
 $now = [datetime]::UtcNow
-$zones = @{'DualClock.SG'='Singapore Standard Time'; 'DualClock.RU'='Russian Standard Time'; 'DualClock.Date'='Singapore Standard Time'}
+$dateZone = if ($cfg.dateFromSecond) { $cfg.secondZone } else { $cfg.firstZone }
+$zones = @{'DualClock.First'=$cfg.firstZone; 'DualClock.Second'=$cfg.secondZone; 'DualClock.Date'=$dateZone}
 $culture = [Globalization.CultureInfo]::GetCultureInfo('ru-RU')
 function ExpectedLabel($time, $id) {
     if ($id -ne 'DualClock.Date') { return $time.ToString('HH\:mm') }
     $day = $culture.DateTimeFormat.GetAbbreviatedDayName($time.DayOfWeek)
-    return $time.ToString('dd\.MM ') + $culture.TextInfo.ToTitleCase($day)
+    $parts = @()
+    if ($cfg.showDate) { $parts += $time.ToString('dd\.MM') }
+    if ($cfg.showWeekday) { $parts += $culture.TextInfo.ToTitleCase($day) }
+    return $parts -join ' '
 }
 $rects = @{}
 foreach ($row in $rows) {
@@ -50,7 +58,7 @@ foreach ($row in $rows) {
     $rects[$c.AutomationId] = $r
     "$($c.AutomationId) $expected at $r"
 }
-if ($rects.Count -ne 3 -or $rects['DualClock.SG'].Bottom -gt $rects['DualClock.RU'].Top -or
-    $rects['DualClock.RU'].Bottom -gt $rects['DualClock.Date'].Top) {
+if ($rects.Count -ne $expectedRows -or $rects['DualClock.First'].Bottom -gt $rects['DualClock.Second'].Top -or
+    ($expectedRows -eq 3 -and $rects['DualClock.Second'].Bottom -gt $rects['DualClock.Date'].Top)) {
     throw 'Rows missing, overlapping or reversed.'
 }
